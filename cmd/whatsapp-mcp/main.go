@@ -1,9 +1,11 @@
 // Command whatsapp-mcp is a single-binary WhatsApp bridge that runs as an
 // HTTP MCP daemon (default 127.0.0.1:8765). Subcommands:
 //
-//	login  — one-shot interactive QR pairing (writes session to store/whatsapp.db)
-//	serve  — long-running HTTP daemon: serves MCP at /mcp and pairing UI at /pair
-//	smoke  — non-interactive boot-check used by CI (no network, no listener)
+//	login     — one-shot interactive QR pairing (writes session to store/whatsapp.db)
+//	serve     — long-running HTTP daemon: serves MCP at /mcp and the owner pages
+//	owner-key — creates the key of the owner pages
+//	open      — signs the browser in to the owner pages
+//	smoke     — non-interactive boot-check used by CI (no network, no listener)
 package main
 
 import (
@@ -26,10 +28,12 @@ Usage:
   whatsapp-mcp -version
 
 Commands:
-  login   Pair this device with your WhatsApp account via QR code (terminal)
-  serve   Run the always-on HTTP MCP daemon (tracks events + serves MCP on 127.0.0.1:8765)
-  smoke   Non-interactive boot check (CI): opens store + builds MCP server without connecting
-  help    Show this help
+  login      Pair this device with your WhatsApp account via QR code (terminal)
+  serve      Run the always-on HTTP MCP daemon (tracks events + serves MCP on 127.0.0.1:8765)
+  owner-key  Create the key of the owner pages (mode 0600, never overwrites)
+  open       Sign in to the owner pages: open [-print] [/approvals|/access|/pair]
+  smoke      Non-interactive boot check (CI): opens store + builds MCP server without connecting
+  help       Show this help
 
 Global flags (before the command):
   -store DIR   Directory holding messages.db and whatsapp.db (default: ./store)
@@ -39,6 +43,8 @@ Global flags (before the command):
 Serve-specific flags (after 'serve'):
   -addr host:port   HTTP bind address (default: 127.0.0.1:8765, env WHATSAPP_MCP_ADDR)
   -allow-remote     Allow binding to a non-loopback address (dangerous)
+  -owner-key-file   Key of the owner pages (default: ~/.config/whatsapp-mcp/owner-key,
+                    env WHATSAPP_MCP_OWNER_KEY_FILE); also accepted by owner-key and open
 `
 
 func main() {
@@ -89,6 +95,10 @@ func main() {
 		code = runLogin(storeDir, redactor, rest)
 	case "serve":
 		code = runServe(storeDir, redactor, rest)
+	case "owner-key":
+		code = runOwnerKey(rest)
+	case "open":
+		code = runOpen(rest, os.Stdout)
 	case "smoke":
 		code = runSmoke(storeDir, redactor, rest)
 	case "help", "-h", "--help":

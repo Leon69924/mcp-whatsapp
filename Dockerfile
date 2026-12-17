@@ -24,6 +24,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN useradd -r -u 10001 -m app
 COPY --from=build /out/whatsapp-mcp /usr/local/bin/whatsapp-mcp
 
+# The owner key lives in the volume; create it once with `owner-key`.
+ENV WHATSAPP_MCP_OWNER_KEY_FILE=/home/app/store/owner-key
+
 USER app
 WORKDIR /home/app
 RUN mkdir -p /home/app/store

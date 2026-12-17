@@ -34,17 +34,19 @@ type pairDriver interface {
 // mux is being built so the caller can attach additional handlers (in
 // practice, the /mcp Streamable HTTP handler from internal/mcp).
 //
+// OwnerKey signs the sign-in links of /pair, /approvals and /access; those
+// pages need the session cookie a link is exchanged for.
+//
 // AuthToken, if non-empty, gates /mcp behind the HTTP header
 // `Authorization: Bearer <token>`. Remote marks a non-loopback bind
-// (-allow-remote): it requires AuthToken, which then also gates /pair/*,
-// /approvals/* and /access/*. On loopback the operator pages stay without a
-// token, because the browser cannot attach one; the loopback Host check and
-// CSRF guard them instead.
+// (-allow-remote): it requires AuthToken, which then also gates the pages, on
+// top of the session.
 type Config struct {
 	Addr      string
 	Driver    pairDriver
 	MCPMount  func(mux *http.ServeMux)
 	AuthToken string
+	OwnerKey  string
 	Remote    bool
 }
 
@@ -52,6 +54,7 @@ type Config struct {
 type Server struct {
 	cfg   Config
 	cache *PairCache
+	owner *ownerGate
 	// operator serves /approvals and /access; nil when no backends were set.
 	operator *operatorHandlers
 
@@ -69,12 +72,16 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Driver == nil {
 		return nil, errors.New("daemon.New: Driver required")
 	}
+	if cfg.OwnerKey == "" {
+		return nil, errors.New("daemon.New: OwnerKey required")
+	}
 	if cfg.Remote && cfg.AuthToken == "" {
 		return nil, errors.New("daemon.New: a remote bind requires AuthToken")
 	}
 	return &Server{
 		cfg:        cfg,
 		cache:      NewPairCache(),
+		owner:      newOwnerGate(cfg.OwnerKey),
 		listenerOK: make(chan struct{}),
 	}, nil
 }
@@ -114,29 +121,58 @@ func (s *Server) Run(ctx context.Context) error {
 	if pc, ok := s.cfg.Driver.(pairCoder); ok {
 		coder = pc
 	}
+	pages := http.NewServeMux()
 	handlers := newPairHandlers(s.cache, s.cfg.Driver, coder)
-	handlers.mount(mux)
+	handlers.mount(pages)
 	if s.operator != nil {
-		s.operator.mount(mux)
+		s.operator.mount(pages)
 	}
+	owner := http.NewServeMux()
+	owner.HandleFunc("GET "+loginPath, s.owner.login)
+	owner.Handle("/", s.owner.require(pages))
+
+	mcpMux := http.NewServeMux()
 	if s.cfg.MCPMount != nil {
-		s.cfg.MCPMount(mux)
+		s.cfg.MCPMount(mcpMux)
 	} else {
 		// No MCP attached (tests). Provide a 503 so the shape is observable.
-		mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		mcpMux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "mcp not mounted", http.StatusServiceUnavailable)
 		})
 	}
 
-	rootHandler := authMiddleware(mux, s.cfg.AuthToken, s.cfg.Remote)
-	if !s.cfg.Remote {
-		rootHandler = loopbackHostMiddleware(rootHandler, s.BoundAddr)
+	// local refuses foreign Host names on a loopback bind.
+	local := func(next http.Handler) http.Handler {
+		if s.cfg.Remote {
+			return next
+		}
+		return loopbackHostMiddleware(next, s.BoundAddr)
 	}
+	mux.Handle("/mcp", local(mcpMux))
+	mux.Handle("GET "+openPath, local(http.HandlerFunc(s.owner.open)))
+	mux.Handle("/", s.owner.onPageHost(s.BoundAddr, owner))
 
-	ln, err := net.Listen("tcp", s.cfg.Addr)
+	rootHandler := authMiddleware(mux, s.cfg.AuthToken, s.cfg.Remote)
+
+	var listeners []net.Listener
+	if s.cfg.Remote {
+		ln, err := net.Listen("tcp", s.cfg.Addr)
+		if err != nil {
+			return fmt.Errorf("listen: %w", err)
+		}
+		listeners = []net.Listener{ln}
+	} else {
+		var err error
+		if listeners, err = listenLoopback(s.cfg.Addr); err != nil {
+			return err
+		}
+	}
+	boundAddr := listeners[0].Addr().String()
+	_, port, err := net.SplitHostPort(boundAddr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
+	s.owner.port = port
 
 	s.mu.Lock()
 	s.httpServer = &http.Server{
@@ -144,12 +180,14 @@ func (s *Server) Run(ctx context.Context) error {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	s.boundAddr = ln.Addr().String()
+	s.boundAddr = boundAddr
 	httpSrv := s.httpServer
 	s.mu.Unlock()
 
-	listenErrCh := make(chan error, 1)
-	go func() { listenErrCh <- httpSrv.Serve(ln) }()
+	listenErrCh := make(chan error, len(listeners))
+	for _, ln := range listeners {
+		go func() { listenErrCh <- httpSrv.Serve(ln) }()
+	}
 
 	close(s.listenerOK)
 
@@ -226,13 +264,16 @@ func loopbackHostMiddleware(next http.Handler, boundAddr func() string) http.Han
 			http.Error(w, "host: port does not match the daemon", http.StatusMisdirectedRequest)
 			return
 		}
-		switch host {
-		case "127.0.0.1", "localhost", "::1":
-			next.ServeHTTP(w, r)
-		default:
+		if !isLoopbackName(host) {
 			http.Error(w, "host: must be 127.0.0.1, localhost or [::1]", http.StatusMisdirectedRequest)
+			return
 		}
+		next.ServeHTTP(w, r)
 	})
+}
+
+func isLoopbackName(host string) bool {
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
 // authMiddleware requires `Authorization: Bearer <token>`, compared in constant
@@ -256,7 +297,7 @@ func authMiddleware(next http.Handler, token string, remote bool) http.Handler {
 }
 
 // requiresAuth reports whether path needs the bearer token: /mcp always, the
-// pairing and operator pages only on a remote bind.
+// pairing and operator pages only on a remote bind (next to their sign-in).
 func requiresAuth(path string, remote bool) bool {
 	if path == "/mcp" || strings.HasPrefix(path, "/mcp/") {
 		return true

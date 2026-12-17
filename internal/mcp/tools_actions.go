@@ -47,7 +47,7 @@ type redactedResult struct {
 
 func (s *Server) registerGetActionStatus() {
 	tool := mcp.NewTool("get_action_status",
-		mcp.WithDescription(offlineSafePrefix+"Report the state of an action of a gated tool: one queued for operator approval, or one the user confirmed or declined in the MCP client. Read-only; no side effects. Poll it after a tool returned `pending_approval`; the operator decides at /approvals. Returns a JSON object `{action_id, tool, status, summary, target_jid?, created_at, expires_at, decided_at?, decided_via?, result?}` where `status` is `pending`, `rejected`, `expired`, `executing`, `executed`, or `failed`, `decided_via` is `operator` (/approvals) or `client` (confirmed or declined in the MCP client), and `result` (`{is_error, text}`) appears once the action has run."),
+		mcp.WithDescription(offlineSafePrefix+"Report the state of an action of a gated tool: one queued for operator approval, or one the user confirmed or declined in the MCP client. Read-only; no side effects. Poll it after a tool returned `pending_approval`; the operator decides at /approvals (sign-in: `whatsapp-mcp open`). Returns a JSON object `{action_id, tool, status, summary, target_jid?, created_at, expires_at, decided_at?, decided_via?, result?}` where `status` is `pending`, `rejected`, `expired`, `executing`, `executed`, or `failed`, `decided_via` is `operator` (/approvals) or `client` (confirmed or declined in the MCP client), and `result` (`{is_error, text}`) appears once the action has run."),
 		mcp.WithString("action_id", mcp.Required(), mcp.Description("`action_id` returned by the gated tool call")),
 		mcp.WithReadOnlyHintAnnotation(true),
 		mcp.WithDestructiveHintAnnotation(false),
@@ -125,6 +125,6 @@ func (s *Server) fillResult(ctx context.Context, out *actionStatus, action store
 		return fmt.Errorf("marshal result: %w", err)
 	}
 	out.Result = redacted
-	out.ResultWithheld = "the action's target is not a chat on the read allowlist; the operator can read the full result at /approvals"
+	out.ResultWithheld = "the action's target is not a chat on the read allowlist; the operator can read the full result at /approvals (sign-in: `whatsapp-mcp open`)"
 	return nil
 }

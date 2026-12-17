@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sealjay/mcp-whatsapp/internal/daemon"
 	"github.com/sealjay/mcp-whatsapp/internal/store"
 )
 
@@ -65,8 +66,18 @@ func startHarness(t *testing.T, token string, env, allowRead []string) *harness 
 		}
 	}
 
+	ownerKeyFile := filepath.Join(t.TempDir(), "owner-key")
+	if err := daemon.CreateSecret(ownerKeyFile); err != nil {
+		t.Fatalf("owner key: %v", err)
+	}
+	ownerKey, err := daemon.LoadSecret(ownerKeyFile)
+	if err != nil {
+		t.Fatalf("owner key: %v", err)
+	}
+
 	cmd := exec.Command(bin, "-store", storeDir, "serve", "-addr", addr)
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(os.Environ(), "WHATSAPP_MCP_OWNER_KEY_FILE="+ownerKeyFile)
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -76,7 +87,7 @@ func startHarness(t *testing.T, token string, env, allowRead []string) *harness 
 	h := &harness{t: t, cmd: cmd, addr: addr, token: token}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
 
-	h.waitForReady(5 * time.Second)
+	h.waitForReady(ownerKey, 5*time.Second)
 	return h
 }
 
@@ -117,22 +128,56 @@ func repoRoot(t *testing.T) string {
 	return filepath.Dir(wd)
 }
 
-// waitForReady polls /pair until it responds 200, or fails the test after d.
-func (h *harness) waitForReady(d time.Duration) {
+// waitForReady signs in to /pair until it responds 200, or fails the test
+// after d.
+func (h *harness) waitForReady(ownerKey string, d time.Duration) {
 	h.t.Helper()
+	// *.localhost is dialled at the daemon, as a browser would.
+	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, h.addr)
+	}}}
 	deadline := time.Now().Add(d)
-	url := "http://" + h.addr + "/pair"
+	var last error
 	for time.Now().Before(deadline) {
-		resp, err := http.Get(url) //nolint:gosec
-		if err == nil {
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return
-			}
+		if last = signInToPair(client, h.addr, ownerKey); last == nil {
+			return
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	h.t.Fatalf("daemon not ready on http://%s after %s", h.addr, d)
+	h.t.Fatalf("daemon not ready on http://%s after %s: %v", h.addr, d, last)
+}
+
+// signInToPair redeems a sign-in link and loads the pairing page with its cookie.
+func signInToPair(client *http.Client, addr, ownerKey string) error {
+	link, err := daemon.OpenLink(addr, ownerKey, "/pair", time.Now())
+	if err != nil {
+		return err
+	}
+	login, err := client.Get(link) //nolint:noctx
+	if err != nil {
+		return err
+	}
+	_ = login.Body.Close()
+	page, err := login.Request.URL.Parse("/pair")
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodGet, page.String(), nil)
+	if err != nil {
+		return err
+	}
+	for _, cookie := range login.Cookies() {
+		req.AddCookie(cookie)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("pair page: %s", resp.Status)
+	}
+	return nil
 }
 
 // toolResult mirrors the MCP tool-call response shape we care about.

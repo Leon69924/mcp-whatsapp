@@ -19,7 +19,7 @@ import (
 
 // errChatNotReadable refuses a live read of a chat that is not on the read
 // allowlist.
-var errChatNotReadable = errors.New("chat_jid: not on the read allowlist; the operator manages it at /access")
+var errChatNotReadable = errors.New("chat_jid: not on the read allowlist; the operator manages it with `whatsapp-mcp open /access`")
 
 // parseParticipantJIDs batch-parses a slice of phone/JID strings.
 func parseParticipantJIDs(raws []string) ([]types.JID, error) {

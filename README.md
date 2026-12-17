@@ -42,11 +42,12 @@ make build    # writes ./bin/whatsapp-mcp
 
 ### Pair your phone (first run only)
 
-Start the daemon, then open the pairing page in a browser:
+Create the owner key once, start the daemon, then sign in to the pairing page:
 
 ```bash
+./bin/whatsapp-mcp owner-key      # ~/.config/whatsapp-mcp/owner-key, mode 0600
 ./bin/whatsapp-mcp serve          # starts on 127.0.0.1:8765
-open http://127.0.0.1:8765/pair   # macOS; or visit the URL manually
+./bin/whatsapp-mcp open /pair     # in a second terminal; opens the browser
 ```
 
 Scan the QR with WhatsApp (*Settings → Linked Devices → Link a Device*). The session persists to `./store/whatsapp.db`; WhatsApp rotates it roughly every 20 days, when `/pair` shows a fresh QR.
@@ -101,8 +102,9 @@ Paths outside the root, including symlinks that resolve outside it, are rejected
 ### Serve flags and environment
 
 - `-addr host:port` (env `WHATSAPP_MCP_ADDR`, default `127.0.0.1:8765`).
-- `WHATSAPP_MCP_TOKEN` or `WHATSAPP_MCP_TOKEN_FILE` (a file readable only by its owner, mode `0600`; setting both is an error): a bearer token. When set, `/mcp` requires `Authorization: Bearer <token>` (compared in constant time), on loopback too. On loopback the pairing and operator pages stay without a token, because a browser cannot send one; they keep their CSRF, provenance and `Host` checks.
-- `-allow-remote`: bind a non-loopback address. Requires the token, which then also gates `/pair/*`, `/approvals/*` and `/access/*`; `serve` exits without it.
+- `WHATSAPP_MCP_TOKEN` or `WHATSAPP_MCP_TOKEN_FILE` (a file readable only by its owner, mode `0600`; setting both is an error): a bearer token. When set, `/mcp` requires `Authorization: Bearer <token>` (compared in constant time), on loopback too. The token never opens the pairing and operator pages: they need the [owner sign-in](#owner-sign-in), and the sign-in never opens `/mcp`.
+- `-allow-remote`: bind a non-loopback address. Requires the token, which then also gates `/pair/*`, `/approvals/*` and `/access/*` on top of the sign-in; `serve` exits without it. A browser cannot send that header by itself.
+- `-owner-key-file` (env `WHATSAPP_MCP_OWNER_KEY_FILE`, default `~/.config/whatsapp-mcp/owner-key`): the key of the owner pages, mode `0600`. `serve` refuses to start without it, or when it equals the token.
 - `WHATSAPP_MCP_CLIENT_CONFIRM=1`: let MCP clients with elicitation confirm gated calls themselves (see [Operator safeguards](#operator-safeguards)). Off by default; `serve` refuses to start with it but without a token.
 - `WHATSAPP_MCP_MEDIA_ROOT`: the file allowlist root above.
 - `WHATSAPP_MCP_DEBUG=1` or `-debug`: verbose logs (see [Debug logging](#debug-logging)).
@@ -122,6 +124,7 @@ Events reach SQLite **only while `serve` runs**. After downtime, whatsmeow backf
 
 ```bash
 docker build -t whatsapp-mcp --build-arg VERSION=$(git describe --tags --always) .
+docker run --rm -v whatsapp-mcp-store:/home/app/store whatsapp-mcp owner-key
 docker run --rm -it -v whatsapp-mcp-store:/home/app/store whatsapp-mcp login
 TOKEN=$(openssl rand -hex 32); echo "$TOKEN"
 docker run -d --name whatsapp-mcp -v whatsapp-mcp-store:/home/app/store \
@@ -240,11 +243,11 @@ Intentionally not exposed yet:
 
 Two safeguards sit between the model and your account. Both are enforced by the daemon, not by the model's good behaviour.
 
-**Read allowlist (default: nothing is readable).** The model can read only the chats you allow. `messages.db` has a `read_allowlist` table; while it is empty, `list_chats`, `list_messages`, `get_chat`, `get_message_context`, `search_contacts`, `download_media`, the `whatsapp://media/...` resource, `get_poll_results`, `list_groups`, `get_group_info`, `get_group_invite_link` and `get_blocklist` return nothing, and a request for a specific chat fails with `chat_jid: not on the read allowlist`. The per-chat actions `send_typing`, `mark_read`, `mark_chat_read` and `request_sync` are refused the same way. The store queries themselves are filtered, so no tool can bypass it. A person's `@lid` and `@s.whatsapp.net` forms count as one chat. A reply whose quoted message lives in a chat outside the allowlist is shown only as `restricted` (no quoted ID, sender or text). Account-level tools (`get_status`, `pairing_status`, `is_on_whatsapp`, `get_privacy_settings`, `send_presence`) are not affected. Manage the list at `http://127.0.0.1:8765/access`: one checkbox per chat (ticked = readable) and one Save button, which replaces the whole list in a single transaction (nothing ticked = deny all) and answers `Saved: N chats allowed`. The page lists every cached chat plus every group the account is in, fetched live and unfiltered by the allowlist, even if no message of it is cached; the two forms of one person (`@lid` and phone) are one row. While WhatsApp is not connected only cached chats are listed, and the page says that groups without a cached message are missing. Columns are name, number/JID, type and last message; allowed chats come first, then the most recently active, never-active groups last. Inline filters (text search, direct/group, only selected, select/clear all visible, selected counter) only hide rows: hidden ticked rows are still saved. A save naming a chat the page did not offer is refused with a 400. The live group list (`OperatorJoinedGroups`) is reachable only from this page, never from an MCP tool.
+**Read allowlist (default: nothing is readable).** The model can read only the chats you allow. `messages.db` has a `read_allowlist` table; while it is empty, `list_chats`, `list_messages`, `get_chat`, `get_message_context`, `search_contacts`, `download_media`, the `whatsapp://media/...` resource, `get_poll_results`, `list_groups`, `get_group_info`, `get_group_invite_link` and `get_blocklist` return nothing, and a request for a specific chat fails with `chat_jid: not on the read allowlist`. The per-chat actions `send_typing`, `mark_read`, `mark_chat_read` and `request_sync` are refused the same way. The store queries themselves are filtered, so no tool can bypass it. A person's `@lid` and `@s.whatsapp.net` forms count as one chat. A reply whose quoted message lives in a chat outside the allowlist is shown only as `restricted` (no quoted ID, sender or text). Account-level tools (`get_status`, `pairing_status`, `is_on_whatsapp`, `get_privacy_settings`, `send_presence`) are not affected. Manage the list with `whatsapp-mcp open /access`: one checkbox per chat (ticked = readable) and one Save button, which replaces the whole list in a single transaction (nothing ticked = deny all) and answers `Saved: N chats allowed`. The page lists every cached chat plus every group the account is in, fetched live and unfiltered by the allowlist, even if no message of it is cached; the two forms of one person (`@lid` and phone) are one row. While WhatsApp is not connected only cached chats are listed, and the page says that groups without a cached message are missing. Columns are name, number/JID, type and last message; allowed chats come first, then the most recently active, never-active groups last. Inline filters (text search, direct/group, only selected, select/clear all visible, selected counter) only hide rows: hidden ticked rows are still saved. A save naming a chat the page did not offer is refused with a 400. The live group list (`OperatorJoinedGroups`) is reachable only from this page, never from an MCP tool.
 
 **Approval for outbound and mutating actions.** These tools do not run when the model calls them: `send_message`, `send_file`, `send_audio_message`, `send_reaction`, `send_reply`, `send_poll`, `send_poll_vote`, `send_contact_card`, `edit_message`, `delete_message`, `create_group`, `leave_group`, `reset_group_invite_link`, `update_group_participants`, `set_group_name`, `set_group_topic`, `set_group_announce`, `set_group_locked`, `join_group_with_link`, `block_contact`, `unblock_contact`, `set_privacy_setting` and `set_status_message`. The daemon validates the arguments, and then a person decides, in one of two ways:
 
-- **Operator queue at `/approvals`** (the default, and the stronger decision). The daemon stores the call and answers `{status: "pending_approval", action_id, summary, approve_url}`. You approve or reject it at `http://127.0.0.1:8765/approvals`, which shows the full text, target chat and arguments. The model polls `get_action_status(action_id)` for the outcome.
+- **Operator queue at `/approvals`** (the default, and the stronger decision). The daemon stores the call and answers `{status: "pending_approval", action_id, summary, how_to_approve}`. You sign in with `whatsapp-mcp open` and approve or reject it on the `/approvals` page that command opens, which shows the full text, target chat and arguments. The model polls `get_action_status(action_id)` for the outcome.
 - **Confirmation in the MCP client** (opt-in: `WHATSAPP_MCP_CLIENT_CONFIRM=1`, which requires a bearer token on `/mcp`; only for clients that speak MCP 2026-07-28 and declare form elicitation, such as current Claude Code). The call is answered with a confirmation form (a multi round-trip input request, SEP-2322, so the daemon stays stateless) that shows the tool, the target chat, the action and the exact arguments, including the full message text. Chat names, the action line and argument values are escaped or quoted, so a name or a message text cannot add lines to the form; the chat's name is shown only when the chat is on the read allowlist, otherwise only its JID, because the client may pass the form to the model. Ticking `confirm` and accepting runs the action at once and returns its state as `get_action_status` reports it; declining or cancelling returns an error starting `abgelehnt:` and nothing happens. The form's request state is signed (HMAC over the tool, the canonical arguments, a nonce and the issue time, with a key generated at daemon start): an answer is valid only for exactly the call that was asked about, for 15 minutes and once, and a restart voids unanswered forms. With the opt-in off, a call that carries a confirmation answer is refused and never runs. Clients on older protocol revisions always get the queue: the stateless daemon does not keep what they declared at `initialize`.
 
 Both paths run the original handler through the same executor, exactly once; rejected, declined and expired actions never run. Neither bypasses the send rate limiter. Every decision is recorded in `pending_actions` with `decided_via`, listed under "Recent decisions" at `/approvals` and reported by `get_action_status`. The result text is shown to the model only when the action targets an allowlisted chat, otherwise just success or failure; the summary stored for the model names a chat only when it is readable.
@@ -258,7 +261,20 @@ Both paths run the original handler through the same executor, exactly once; rej
 
 Both pages are server-rendered, accept state changes only as POST (`/approvals/approve`, `/approvals/reject`, `/access/save`) with a CSRF token (each page render gets its own single-use token, valid for 15 minutes, so several open tabs or reloads do not invalidate each other), and require both browser provenance headers (`Sec-Fetch-Site: same-origin` and an `Origin` naming the daemon's host), so a plain script request is refused. On loopback every route, `/mcp` included, also refuses a `Host` header other than `127.0.0.1`, `localhost` or `[::1]` on the bound port, which blocks DNS-rebinding pages. With `-allow-remote` they require the same bearer token as `/pair` and `/mcp`.
 
-**Limitation.** This guards against prompt injection arriving through MCP tool calls. It does not stop a process on the same machine from reaching the loopback UI: an agent with unrestricted local shell access can fetch the page, read the CSRF token, forge the provenance headers and approve its own actions. A process that can read the bearer token file can also call `/mcp` as your client, and with `WHATSAPP_MCP_CLIENT_CONFIRM=1` send the accepted answer itself. Do not run the daemon alongside agents that have unattended shell access, or restrict their access to the daemon's port.
+### Owner sign-in
+
+`/pair` (including the QR image), `/approvals` and `/access` need a session, and have no fixed URL: each start of the daemon serves them under a new random host, `<label>.localhost`. `whatsapp-mcp open [-print] [/approvals|/access|/pair]` asks the running daemon for that host (request and answer are signed with the owner key), signs a link (HMAC; valid for 60 seconds, once, only for this start) and opens it; the default page is `/approvals`. The daemon exchanges the link for a cookie for that host only (`HttpOnly`, `SameSite=Strict`, 12 hours) and keeps sessions in memory, so a restart signs you out. Without a session, and under `127.0.0.1` or `localhost`, every page route answers 401.
+
+On a loopback bind the daemon takes the port on both `127.0.0.1` and `::1` and does not start if another program holds one of them, because a browser may use either for `*.localhost`.
+
+The link does not appear in the process list: `open` writes a redirect file (mode `0600`) into `$XDG_RUNTIME_DIR`, passes only its path to `xdg-open` (`open` on macOS) and removes it after ten seconds. Without a private `$XDG_RUNTIME_DIR` (macOS sets none; `XDG_RUNTIME_DIR="$TMPDIR"` works there), or with a browser that cannot read it (some Flatpak and Snap builds), use `open -print`. The browser must resolve `*.localhost` itself or through the system, as Chrome and Firefox do. With `-allow-remote` the pages are still served only under that host, so reaching them from another machine needs a tunnel on the same port in addition to the bearer header. `whatsapp-mcp owner-key` creates the key file and never overwrites one. `-addr` and `-owner-key-file` tell `open` where to look if you changed them for `serve`.
+
+**What it protects against:** processes that can reach the port but cannot read the key file, such as sandboxed agents which share the machine's network, or other users of the machine. Without a session they cannot approve their own message or widen the read allowlist.
+
+**What it does not protect against:**
+
+- A process that can read the owner key file (any unsandboxed process of your user) can sign in as you.
+- A process that can read the bearer token file can call `/mcp` as your client, and with `WHATSAPP_MCP_CLIENT_CONFIRM=1` send the accepted answer itself.
 
 ## Limitations
 
@@ -292,7 +308,7 @@ This bumps `go.mau.fi/whatsmeow@main`, re-tidies, builds, and tests. If green, c
 
 ## Troubleshooting
 
-- **`connect failed …` on `serve`** — the daemon is not paired. Open `http://127.0.0.1:8765/pair` in a browser and scan the QR. Alternatively, run `./bin/whatsapp-mcp login` in a terminal.
+- **`connect failed …` on `serve`** — the daemon is not paired. Run `whatsapp-mcp open /pair` and scan the QR. Alternatively, run `./bin/whatsapp-mcp login` in a terminal.
 - **`another whatsapp-mcp instance is already running`** — only one `serve` can hold the store lock. Check for a stray process (`ps aux | grep whatsapp-mcp`) or another MCP client pointed at the same `-store` directory.
 - **QR doesn't display** — the terminal doesn't render half-block Unicode. Try iTerm2, Windows Terminal, or similar.
 - **Device limit reached** — WhatsApp caps linked devices. Remove one from *Settings → Linked Devices* on your phone.

@@ -94,7 +94,7 @@ func TestGatedTool_QueuesInsteadOfExecuting(t *testing.T) {
 	if err := json.Unmarshal([]byte(resultText(t, res)), &pending); err != nil {
 		t.Fatalf("decode pending result: %v", err)
 	}
-	if pending.Status != "pending_approval" || pending.ActionID == "" || !strings.HasSuffix(pending.ApproveURL, "/approvals#"+pending.ActionID) {
+	if pending.Status != "pending_approval" || pending.ActionID == "" || !strings.Contains(pending.HowToApprove, "`whatsapp-mcp open`") || strings.Contains(resultText(t, res), "http") {
 		t.Fatalf("pending = %+v", pending)
 	}
 	if !strings.Contains(pending.Summary, `"hello there"`) || !strings.Contains(pending.Summary, "447700000001@s.whatsapp.net") {
@@ -119,14 +119,11 @@ func TestGatedTool_HonoursConfiguredTTL(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	s := NewServer(nil, nil, withStore(st), WithApprovals(ApprovalConfig{TTL: time.Hour, BaseURL: "http://127.0.0.1:9"}))
+	s := NewServer(nil, nil, withStore(st), WithApprovals(ApprovalConfig{TTL: time.Hour}))
 	res := callTool(t, s, "set_status_message", map[string]any{"text": "away"})
 	var pending pendingApproval
 	if err := json.Unmarshal([]byte(resultText(t, res)), &pending); err != nil {
 		t.Fatalf("decode: %v", err)
-	}
-	if !strings.HasPrefix(pending.ApproveURL, "http://127.0.0.1:9/approvals#") {
-		t.Fatalf("approve_url = %q", pending.ApproveURL)
 	}
 	action, _ := st.GetAction(context.Background(), pending.ActionID)
 	if got := action.ExpiresAt.Sub(action.CreatedAt); got != time.Hour {
