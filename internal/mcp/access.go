@@ -19,11 +19,11 @@ import (
 
 // notAllowlistedReason is the tail of every refusal; the operator manages the
 // allowlist at /access.
-const notAllowlistedReason = "not on the read allowlist; the operator manages it at /access"
+const notAllowlistedReason = "not on the read allowlist; the operator manages it with `whatsapp-mcp open /access`"
 
 // allowlistNote is appended to the description of every tool whose output is
 // limited to allowlisted chats, so the model knows why results may be missing.
-const allowlistNote = " Results are limited to chats on the operator's read allowlist (managed at /access); everything else is omitted."
+const allowlistNote = " Results are limited to chats on the operator's read allowlist (managed with `whatsapp-mcp open /access`); everything else is omitted."
 
 // readDesc adds the allowlist note to a read tool's description.
 func readDesc(description string) string { return description + allowlistNote }

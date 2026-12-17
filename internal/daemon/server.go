@@ -34,17 +34,19 @@ type pairDriver interface {
 // mux is being built so the caller can attach additional handlers (in
 // practice, the /mcp Streamable HTTP handler from internal/mcp).
 //
+// OwnerKey signs the sign-in links of /pair, /approvals and /access; those
+// pages need the session cookie a link is exchanged for.
+//
 // AuthToken, if non-empty, gates /mcp behind the HTTP header
 // `Authorization: Bearer <token>`. Remote marks a non-loopback bind
-// (-allow-remote): it requires AuthToken, which then also gates /pair/*,
-// /approvals/* and /access/*. On loopback the operator pages stay without a
-// token, because the browser cannot attach one; the loopback Host check and
-// CSRF guard them instead.
+// (-allow-remote): it requires AuthToken, which then also gates the pages, on
+// top of the session.
 type Config struct {
 	Addr      string
 	Driver    pairDriver
 	MCPMount  func(mux *http.ServeMux)
 	AuthToken string
+	OwnerKey  string
 	Remote    bool
 }
 
@@ -52,6 +54,7 @@ type Config struct {
 type Server struct {
 	cfg   Config
 	cache *PairCache
+	owner *ownerGate
 	// operator serves /approvals and /access; nil when no backends were set.
 	operator *operatorHandlers
 
@@ -69,12 +72,16 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Driver == nil {
 		return nil, errors.New("daemon.New: Driver required")
 	}
+	if cfg.OwnerKey == "" {
+		return nil, errors.New("daemon.New: OwnerKey required")
+	}
 	if cfg.Remote && cfg.AuthToken == "" {
 		return nil, errors.New("daemon.New: a remote bind requires AuthToken")
 	}
 	return &Server{
 		cfg:        cfg,
 		cache:      NewPairCache(),
+		owner:      newOwnerGate(cfg.OwnerKey),
 		listenerOK: make(chan struct{}),
 	}, nil
 }
@@ -114,11 +121,14 @@ func (s *Server) Run(ctx context.Context) error {
 	if pc, ok := s.cfg.Driver.(pairCoder); ok {
 		coder = pc
 	}
+	pages := http.NewServeMux()
 	handlers := newPairHandlers(s.cache, s.cfg.Driver, coder)
-	handlers.mount(mux)
+	handlers.mount(pages)
 	if s.operator != nil {
-		s.operator.mount(mux)
+		s.operator.mount(pages)
 	}
+	mux.HandleFunc("GET "+loginPath, s.owner.login)
+	mux.Handle("/", s.owner.require(pages))
 	if s.cfg.MCPMount != nil {
 		s.cfg.MCPMount(mux)
 	} else {
@@ -256,7 +266,7 @@ func authMiddleware(next http.Handler, token string, remote bool) http.Handler {
 }
 
 // requiresAuth reports whether path needs the bearer token: /mcp always, the
-// pairing and operator pages only on a remote bind.
+// pairing and operator pages only on a remote bind (next to their sign-in).
 func requiresAuth(path string, remote bool) bool {
 	if path == "/mcp" || strings.HasPrefix(path, "/mcp/") {
 		return true

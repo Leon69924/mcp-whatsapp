@@ -1,12 +1,15 @@
 package main
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sealjay/mcp-whatsapp/internal/daemon"
 )
 
 func TestIsLoopbackAddr(t *testing.T) {
@@ -123,5 +126,80 @@ func TestRunServe_ClientConfirmRequiresToken(t *testing.T) {
 	t.Setenv("WHATSAPP_MCP_TOKEN_FILE", "")
 	if code := runServe(t.TempDir(), nil, nil); code != 2 {
 		t.Fatalf("runServe exit code = %d; want 2", code)
+	}
+}
+
+// keyFile writes an owner key file and returns its path.
+func keyFile(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "owner-key")
+	if err := os.WriteFile(path, []byte(content+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestLoadOwnerKey_Refusals(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "owner-key")
+	if _, err := loadOwnerKey(missing, "token"); err == nil || !strings.Contains(err.Error(), "whatsapp-mcp owner-key") {
+		t.Fatalf("missing key: %v; want one naming the command", err)
+	}
+	if _, err := loadOwnerKey(keyFile(t, "same"), "same"); err == nil || !strings.Contains(err.Error(), "differ") {
+		t.Fatalf("key equal to the token: %v", err)
+	}
+}
+
+func TestRunServe_RefusesWithoutUsableOwnerKey(t *testing.T) {
+	t.Setenv("WHATSAPP_MCP_ADDR", "127.0.0.1:0")
+	t.Setenv("WHATSAPP_MCP_CLIENT_CONFIRM", "")
+	t.Setenv("WHATSAPP_MCP_TOKEN", "same")
+	t.Setenv("WHATSAPP_MCP_TOKEN_FILE", "")
+	for name, path := range map[string]string{"missing": filepath.Join(t.TempDir(), "none"), "equal to token": keyFile(t, "same")} {
+		t.Setenv("WHATSAPP_MCP_OWNER_KEY_FILE", path)
+		if code := runServe(t.TempDir(), nil, nil); code != 2 {
+			t.Errorf("%s: runServe exit code = %d; want 2", name, code)
+		}
+	}
+}
+
+func TestRunOwnerKey_CreatesOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config", "owner-key")
+	t.Setenv("WHATSAPP_MCP_OWNER_KEY_FILE", path)
+	if code := runOwnerKey(nil); code != 0 {
+		t.Fatalf("exit code = %d", code)
+	}
+	first, err := daemon.LoadSecret(path)
+	if err != nil || len(first) != 64 {
+		t.Fatalf("key of length %d, %v", len(first), err)
+	}
+	if code := runOwnerKey(nil); code != 1 {
+		t.Fatalf("second run: exit code = %d; want 1", code)
+	}
+	if again, err := daemon.LoadSecret(path); err != nil || again != first {
+		t.Fatalf("key was overwritten: %v", err)
+	}
+}
+
+func TestRunOpen_PrintsLinkToAnOwnerPageOnly(t *testing.T) {
+	t.Setenv("WHATSAPP_MCP_ADDR", "")
+	t.Setenv("WHATSAPP_MCP_OWNER_KEY_FILE", keyFile(t, "fake-owner-key"))
+	for args, target := range map[string]string{"": "/approvals", "/access": "/access", "/pair": "/pair"} {
+		var out strings.Builder
+		if code := runOpen(append([]string{"-print"}, strings.Fields(args)...), &out); code != 0 {
+			t.Fatalf("open %q: exit code = %d", args, code)
+		}
+		link, err := url.Parse(strings.TrimSpace(out.String()))
+		if err != nil || link.Host != "127.0.0.1:8765" || link.Path != "/login" || link.Query().Get("to") != target {
+			t.Fatalf("open %q: link %q, %v", args, out.String(), err)
+		}
+		if strings.Contains(out.String(), "fake-owner-key") {
+			t.Fatal("key in link")
+		}
+	}
+	for _, target := range []string{"/mcp", "//evil.example", "http://evil.example/", "/pair/reset"} {
+		var out strings.Builder
+		if code := runOpen([]string{"-print", target}, &out); code != 2 || out.Len() != 0 {
+			t.Errorf("open %q: exit code = %d, output %q; want a refusal", target, code, out.String())
+		}
 	}
 }

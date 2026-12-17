@@ -93,8 +93,9 @@ func waitFor(t *testing.T, pred func() bool, msg string) {
 func newTestServer(t *testing.T, drv pairDriver) *Server {
 	t.Helper()
 	s, err := New(Config{
-		Addr:   "127.0.0.1:0",
-		Driver: drv,
+		Addr:     "127.0.0.1:0",
+		Driver:   drv,
+		OwnerKey: testOwnerKey,
 	})
 	if err != nil {
 		t.Fatalf("daemon.New: %v", err)
@@ -144,6 +145,7 @@ func TestServer_AuthTokenGatesMCPAndPair(t *testing.T) {
 		Addr:      "127.0.0.1:0",
 		Driver:    drv,
 		AuthToken: "secret123",
+		OwnerKey:  testOwnerKey,
 		Remote:    true,
 	})
 	if err != nil {
@@ -180,7 +182,9 @@ func TestServer_AuthTokenGatesMCPAndPair(t *testing.T) {
 	// /pair with the right bearer token -> 200 (the Run goroutine marks the
 	// cache paired synchronously because IsLoggedIn starts true).
 	waitFor(t, func() bool { return s.Cache().Paired() }, "initial paired flag set")
+	session := signIn(t, base)
 	req, _ := http.NewRequest(http.MethodGet, base+"/pair", nil)
+	req.AddCookie(session)
 	req.Header.Set("Authorization", "Bearer secret123")
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
@@ -194,6 +198,7 @@ func TestServer_AuthTokenGatesMCPAndPair(t *testing.T) {
 
 	// /pair with the wrong bearer token -> 401.
 	req, _ = http.NewRequest(http.MethodGet, base+"/pair", nil)
+	req.AddCookie(session)
 	req.Header.Set("Authorization", "Bearer not-the-token")
 	resp, err = http.DefaultClient.Do(req)
 	if err != nil {
@@ -206,13 +211,13 @@ func TestServer_AuthTokenGatesMCPAndPair(t *testing.T) {
 	}
 }
 
-// On loopback a configured token gates /mcp only; the operator pages and
-// /pair stay reachable from the browser, behind the loopback Host check.
+// On loopback a configured token gates /mcp only; the signed-in operator pages
+// and /pair need no token, and stay behind the loopback Host check.
 func TestServer_LoopbackTokenGatesOnlyMCP(t *testing.T) {
-	if _, err := New(Config{Addr: "127.0.0.1:0", Driver: newFakePairDriver(true), Remote: true}); err == nil {
+	if _, err := New(Config{Addr: "127.0.0.1:0", Driver: newFakePairDriver(true), OwnerKey: testOwnerKey, Remote: true}); err == nil {
 		t.Fatal("remote bind without a token: want an error")
 	}
-	s, err := New(Config{Addr: "127.0.0.1:0", Driver: newFakePairDriver(true), AuthToken: "secret123"})
+	s, err := New(Config{Addr: "127.0.0.1:0", Driver: newFakePairDriver(true), AuthToken: "secret123", OwnerKey: testOwnerKey})
 	if err != nil {
 		t.Fatalf("daemon.New: %v", err)
 	}
@@ -223,9 +228,11 @@ func TestServer_LoopbackTokenGatesOnlyMCP(t *testing.T) {
 	base := "http://" + s.BoundAddr()
 	waitFor(t, func() bool { return s.Cache().Paired() }, "initial paired flag set")
 
+	session := signIn(t, base)
 	status := func(path, auth, host string) int {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodGet, base+path, nil)
+		req.AddCookie(session)
 		if auth != "" {
 			req.Header.Set("Authorization", auth)
 		}

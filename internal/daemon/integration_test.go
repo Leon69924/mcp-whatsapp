@@ -11,7 +11,7 @@ import (
 
 func TestIntegration_PairPageAccessibleOverHTTP(t *testing.T) {
 	drv := newFakePairDriver(false)
-	s, err := New(Config{Addr: "127.0.0.1:0", Driver: drv})
+	s, err := New(Config{Addr: "127.0.0.1:0", Driver: drv, OwnerKey: testOwnerKey})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -25,12 +25,12 @@ func TestIntegration_PairPageAccessibleOverHTTP(t *testing.T) {
 	if addr == "" {
 		t.Fatal("BoundAddr returned empty string after listenerOK fired")
 	}
-	assertHTTP(t, "http://"+addr+"/pair", http.StatusOK, "Pair WhatsApp")
+	assertHTTP(t, "http://"+addr+"/pair", signIn(t, "http://"+addr), http.StatusOK, "Pair WhatsApp")
 }
 
 func TestIntegration_MCPEndpointReturns503WhenUnmounted(t *testing.T) {
 	drv := newFakePairDriver(true)
-	s, err := New(Config{Addr: "127.0.0.1:0", Driver: drv})
+	s, err := New(Config{Addr: "127.0.0.1:0", Driver: drv, OwnerKey: testOwnerKey})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -55,12 +55,14 @@ func TestIntegration_MCPEndpointReturns503WhenUnmounted(t *testing.T) {
 	}
 }
 
-func assertHTTP(t *testing.T, url string, wantStatus int, wantBodySubstring string) {
+func assertHTTP(t *testing.T, url string, session *http.Cookie, wantStatus int, wantBodySubstring string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
-		resp, err := http.Get(url) //nolint:noctx
+		req, _ := http.NewRequest(http.MethodGet, url, nil)
+		req.AddCookie(session)
+		resp, err := http.DefaultClient.Do(req)
 		if err == nil {
 			func() {
 				defer resp.Body.Close()

@@ -10,8 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"syscall"
 	"time"
 
@@ -26,11 +24,13 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	var (
 		addr        string
 		allowRemote bool
+		ownerKeyArg string
 	)
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	fs.StringVar(&addr, "addr", "", "HTTP bind address (default: 127.0.0.1:8765, env WHATSAPP_MCP_ADDR)")
 	fs.BoolVar(&allowRemote, "allow-remote", false, "allow binding to a non-loopback address")
+	fs.StringVar(&ownerKeyArg, "owner-key-file", "", ownerKeyFlagUsage)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -59,6 +59,17 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	}
 	if approvals.ClientConfirm && authToken == "" {
 		fmt.Fprintln(os.Stderr, "WHATSAPP_MCP_CLIENT_CONFIRM=1 requires a bearer token on /mcp (WHATSAPP_MCP_TOKEN or WHATSAPP_MCP_TOKEN_FILE): without one any local process could confirm its own actions")
+		return 2
+	}
+
+	ownerKeyFile, err := resolveOwnerKeyFile(ownerKeyArg, os.Getenv, os.UserHomeDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		return 2
+	}
+	ownerKey, err := loadOwnerKey(ownerKeyFile, authToken)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
 		return 2
 	}
 
@@ -117,6 +128,7 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 		Addr:      addr,
 		Driver:    drv,
 		AuthToken: authToken,
+		OwnerKey:  ownerKey,
 		Remote:    allowRemote,
 	})
 	if err != nil {
@@ -128,9 +140,9 @@ func runServe(storeDir string, redactor *security.Redactor, args []string) int {
 	d.SetMCPMount(mcpServer.AttachHTTP)
 	d.SetOperator(mcpServer, st, c)
 
-	fmt.Fprintf(os.Stderr, "whatsapp-mcp listening on http://%s (MCP at /mcp, pairing at /pair, approvals at /approvals, read access at /access)\n", addr)
+	fmt.Fprintf(os.Stderr, "whatsapp-mcp listening on http://%s (MCP at /mcp, pairing at /pair, approvals at /approvals, read access at /access; sign in with `whatsapp-mcp open`)\n", addr)
 	if !c.IsLoggedIn() {
-		fmt.Fprintf(os.Stderr, "unpaired: open http://%s/pair to scan QR\n", addr)
+		fmt.Fprintln(os.Stderr, "unpaired: run `whatsapp-mcp open /pair` to scan the QR")
 	}
 	if err := d.Run(ctx); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Fprintf(os.Stderr, "daemon: %v\n", err)
@@ -151,21 +163,9 @@ func resolveAuthToken(getenv func(string) string) (string, error) {
 	case file == "":
 		return inline, nil
 	}
-	info, err := os.Stat(file)
+	token, err := daemon.LoadSecret(file)
 	if err != nil {
 		return "", fmt.Errorf("WHATSAPP_MCP_TOKEN_FILE: %w", err)
-	}
-	// Windows has no POSIX mode bits; os.Stat reports 0666 for every file.
-	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
-		return "", fmt.Errorf("WHATSAPP_MCP_TOKEN_FILE: %s must not be readable by group or others (mode %04o; use chmod 600)", file, info.Mode().Perm())
-	}
-	raw, err := os.ReadFile(file)
-	if err != nil {
-		return "", fmt.Errorf("WHATSAPP_MCP_TOKEN_FILE: %w", err)
-	}
-	token := strings.TrimSpace(string(raw))
-	if token == "" {
-		return "", fmt.Errorf("WHATSAPP_MCP_TOKEN_FILE: %s is empty", file)
 	}
 	return token, nil
 }

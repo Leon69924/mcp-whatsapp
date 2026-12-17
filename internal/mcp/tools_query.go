@@ -284,7 +284,7 @@ func (s *Server) registerGetStatus() {
 			status["paired"] = true
 		} else {
 			status["paired"] = false
-			status["hint"] = "Not paired. Open /pair on this server in a browser to scan QR (default: http://127.0.0.1:8765/pair)."
+			status["hint"] = "Not paired. The user runs `whatsapp-mcp open /pair` on the machine of the service to scan the QR."
 		}
 		return resultJSON(status)
 	})

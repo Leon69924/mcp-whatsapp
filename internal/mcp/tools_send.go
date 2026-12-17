@@ -279,7 +279,7 @@ type sendTypingArgs struct {
 
 func (s *Server) registerSendTyping() {
 	tool := mcp.NewTool("send_typing",
-		mcp.WithDescription("Show or hide the per-chat typing or recording presence indicator (only in chats on the operator's read allowlist, managed at /access); the recipient sees a transient `typing...` or `recording audio...` hint that auto-expires after roughly 25 seconds. Reversible by calling again with `active=false`. Use send_presence to set global online/offline availability instead. Returns the plain-text string `Presence active for <chat_jid>` or `Presence paused for <chat_jid>`."),
+		mcp.WithDescription("Show or hide the per-chat typing or recording presence indicator (only in chats on the operator's read allowlist, managed with `whatsapp-mcp open /access`); the recipient sees a transient `typing...` or `recording audio...` hint that auto-expires after roughly 25 seconds. Reversible by calling again with `active=false`. Use send_presence to set global online/offline availability instead. Returns the plain-text string `Presence active for <chat_jid>` or `Presence paused for <chat_jid>`."),
 		mcp.WithString("chat_jid", mcp.Required(), mcp.Description(jidDesc)),
 		mcp.WithBoolean("active", mcp.Required(), mcp.Description("true to show the indicator (composing or recording), false to pause it")),
 		mcp.WithString("kind", mcp.Enum("", "audio"), mcp.Description("indicator kind: empty string for text typing (default) or `audio` for voice-note recording")),

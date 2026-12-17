@@ -5,13 +5,13 @@ import (
 	"time"
 )
 
-// fakeClock is a settable clock for csrfGuard.now.
-type fakeClock struct{ t time.Time }
+// csrfClock is a settable clock for csrfGuard.now.
+type csrfClock struct{ t time.Time }
 
-func (c *fakeClock) now() time.Time { return c.t }
+func (c *csrfClock) now() time.Time { return c.t }
 
-func newTestGuard() (*csrfGuard, *fakeClock) {
-	c := &fakeClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
+func newTestGuard() (*csrfGuard, *csrfClock) {
+	c := &csrfClock{t: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)}
 	return &csrfGuard{now: c.now}, c
 }
 

@@ -71,7 +71,7 @@ func withStore(st *store.Store) Option {
 }
 
 // queuedNote is appended to the description of every approval-gated tool.
-const queuedNote = " Requires the user's approval. If the operator enabled confirmation in the client and the MCP client supports elicitation, the user is asked to confirm this exact call in the client: an accepted call runs at once and returns the action's state as get_action_status reports it (`status` `executed` or `failed`, `result` holding the output described above); a declined one returns an error and does nothing — do not repeat it unless the user asks. Otherwise the call goes to the operator queue: it returns `{status: \"pending_approval\", action_id, summary, approve_url}` without doing anything, the operator approves or rejects it at /approvals, and the result is then available from get_action_status."
+const queuedNote = " Requires the user's approval. If the operator enabled confirmation in the client and the MCP client supports elicitation, the user is asked to confirm this exact call in the client: an accepted call runs at once and returns the action's state as get_action_status reports it (`status` `executed` or `failed`, `result` holding the output described above); a declined one returns an error and does nothing — do not repeat it unless the user asks. Otherwise the call goes to the operator queue: it returns `{status: \"pending_approval\", action_id, summary, approve_url, how_to_approve}` without doing anything, the operator signs in with `whatsapp-mcp open` and approves or rejects it at /approvals, and the result is then available from get_action_status."
 
 // queuedDesc adds the approval note to a gated tool's description.
 func queuedDesc(description string) string { return description + queuedNote }
@@ -142,6 +142,8 @@ type pendingApproval struct {
 	ActionID   string `json:"action_id"`
 	Summary    string `json:"summary"`
 	ApproveURL string `json:"approve_url"`
+	// HowToApprove tells the user how to get past the page's sign-in.
+	HowToApprove string `json:"how_to_approve"`
 }
 
 // queueAction persists the action and answers with pending_approval.
@@ -155,10 +157,11 @@ func (s *Server) queueAction(ctx context.Context, call gatedCall) (*mcp.CallTool
 	}
 	s.notifyQueued(action.Summary)
 	return resultJSON(pendingApproval{
-		Status:     "pending_approval",
-		ActionID:   action.ID,
-		Summary:    action.Summary,
-		ApproveURL: s.approvals.BaseURL + approvalPath + "#" + action.ID,
+		Status:       "pending_approval",
+		ActionID:     action.ID,
+		Summary:      action.Summary,
+		ApproveURL:   s.approvals.BaseURL + approvalPath + "#" + action.ID,
+		HowToApprove: "Run `whatsapp-mcp open` on the machine of the service, then decide on the page it opens.",
 	})
 }
 
@@ -230,7 +233,7 @@ func (s *Server) notifyQueued(summary string) {
 		return
 	}
 	go func() {
-		out, err := exec.Command("notify-send", "-a", "whatsapp-mcp", "WhatsApp: approval needed", summary).CombinedOutput()
+		out, err := exec.Command("notify-send", "-a", "whatsapp-mcp", "WhatsApp: approval needed", summary+"\nRun `whatsapp-mcp open` to decide.").CombinedOutput()
 		if err != nil {
 			log.Printf("whatsapp-mcp: notify-send failed: %v (%s)", err, strings.TrimSpace(string(out)))
 		}

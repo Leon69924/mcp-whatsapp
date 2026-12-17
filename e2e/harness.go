@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sealjay/mcp-whatsapp/internal/daemon"
 	"github.com/sealjay/mcp-whatsapp/internal/store"
 )
 
@@ -65,8 +67,18 @@ func startHarness(t *testing.T, token string, env, allowRead []string) *harness 
 		}
 	}
 
+	ownerKeyFile := filepath.Join(t.TempDir(), "owner-key")
+	if err := daemon.CreateSecret(ownerKeyFile); err != nil {
+		t.Fatalf("owner key: %v", err)
+	}
+	ownerKey, err := daemon.LoadSecret(ownerKeyFile)
+	if err != nil {
+		t.Fatalf("owner key: %v", err)
+	}
+
 	cmd := exec.Command(bin, "-store", storeDir, "serve", "-addr", addr)
-	cmd.Env = append(os.Environ(), env...)
+	cmd.Env = append(os.Environ(), "WHATSAPP_MCP_OWNER_KEY_FILE="+ownerKeyFile)
+	cmd.Env = append(cmd.Env, env...)
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -76,7 +88,7 @@ func startHarness(t *testing.T, token string, env, allowRead []string) *harness 
 	h := &harness{t: t, cmd: cmd, addr: addr, token: token}
 	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
 
-	h.waitForReady(5 * time.Second)
+	h.waitForReady(ownerKey, 5*time.Second)
 	return h
 }
 
@@ -117,13 +129,21 @@ func repoRoot(t *testing.T) string {
 	return filepath.Dir(wd)
 }
 
-// waitForReady polls /pair until it responds 200, or fails the test after d.
-func (h *harness) waitForReady(d time.Duration) {
+// waitForReady signs in to /pair until it responds 200, or fails the test
+// after d.
+func (h *harness) waitForReady(ownerKey string, d time.Duration) {
 	h.t.Helper()
 	deadline := time.Now().Add(d)
-	url := "http://" + h.addr + "/pair"
 	for time.Now().Before(deadline) {
-		resp, err := http.Get(url) //nolint:gosec
+		link, err := daemon.LoginLink(h.addr, ownerKey, "/pair", time.Now())
+		if err != nil {
+			h.t.Fatalf("sign-in link: %v", err)
+		}
+		jar, err := cookiejar.New(nil)
+		if err != nil {
+			h.t.Fatalf("cookie jar: %v", err)
+		}
+		resp, err := (&http.Client{Jar: jar}).Get(link) //nolint:noctx
 		if err == nil {
 			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
