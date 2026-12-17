@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -182,8 +183,9 @@ func TestServer_AuthTokenGatesMCPAndPair(t *testing.T) {
 	// /pair with the right bearer token -> 200 (the Run goroutine marks the
 	// cache paired synchronously because IsLoggedIn starts true).
 	waitFor(t, func() bool { return s.Cache().Paired() }, "initial paired flag set")
-	session := signIn(t, base)
+	session := signIn(t, s)
 	req, _ := http.NewRequest(http.MethodGet, base+"/pair", nil)
+	req.Host = strings.TrimPrefix(pages(t, s), "http://")
 	req.AddCookie(session)
 	req.Header.Set("Authorization", "Bearer secret123")
 	resp, err = http.DefaultClient.Do(req)
@@ -198,6 +200,7 @@ func TestServer_AuthTokenGatesMCPAndPair(t *testing.T) {
 
 	// /pair with the wrong bearer token -> 401.
 	req, _ = http.NewRequest(http.MethodGet, base+"/pair", nil)
+	req.Host = strings.TrimPrefix(pages(t, s), "http://")
 	req.AddCookie(session)
 	req.Header.Set("Authorization", "Bearer not-the-token")
 	resp, err = http.DefaultClient.Do(req)
@@ -228,7 +231,7 @@ func TestServer_LoopbackTokenGatesOnlyMCP(t *testing.T) {
 	base := "http://" + s.BoundAddr()
 	waitFor(t, func() bool { return s.Cache().Paired() }, "initial paired flag set")
 
-	session := signIn(t, base)
+	session := signIn(t, s)
 	status := func(path, auth, host string) int {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodGet, base+path, nil)
@@ -256,7 +259,7 @@ func TestServer_LoopbackTokenGatesOnlyMCP(t *testing.T) {
 	if got := status("/mcp", "Bearer secret123", ""); got == http.StatusUnauthorized {
 		t.Fatal("/mcp with the token: got 401")
 	}
-	if got := status("/pair", "", ""); got != http.StatusOK {
+	if got := status("/pair", "", strings.TrimPrefix(pages(t, s), "http://")); got != http.StatusOK {
 		t.Fatalf("/pair on loopback without token: %d; want 200", got)
 	}
 	_, port, _ := net.SplitHostPort(s.BoundAddr())

@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/cookiejar"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,26 +132,52 @@ func repoRoot(t *testing.T) string {
 // after d.
 func (h *harness) waitForReady(ownerKey string, d time.Duration) {
 	h.t.Helper()
+	// *.localhost is dialled at the daemon, as a browser would.
+	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, h.addr)
+	}}}
 	deadline := time.Now().Add(d)
+	var last error
 	for time.Now().Before(deadline) {
-		link, err := daemon.LoginLink(h.addr, ownerKey, "/pair", time.Now())
-		if err != nil {
-			h.t.Fatalf("sign-in link: %v", err)
-		}
-		jar, err := cookiejar.New(nil)
-		if err != nil {
-			h.t.Fatalf("cookie jar: %v", err)
-		}
-		resp, err := (&http.Client{Jar: jar}).Get(link) //nolint:noctx
-		if err == nil {
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return
-			}
+		if last = signInToPair(client, h.addr, ownerKey); last == nil {
+			return
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	h.t.Fatalf("daemon not ready on http://%s after %s", h.addr, d)
+	h.t.Fatalf("daemon not ready on http://%s after %s: %v", h.addr, d, last)
+}
+
+// signInToPair redeems a sign-in link and loads the pairing page with its cookie.
+func signInToPair(client *http.Client, addr, ownerKey string) error {
+	link, err := daemon.OpenLink(addr, ownerKey, "/pair", time.Now())
+	if err != nil {
+		return err
+	}
+	login, err := client.Get(link) //nolint:noctx
+	if err != nil {
+		return err
+	}
+	_ = login.Body.Close()
+	page, err := login.Request.URL.Parse("/pair")
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequest(http.MethodGet, page.String(), nil)
+	if err != nil {
+		return err
+	}
+	for _, cookie := range login.Cookies() {
+		req.AddCookie(cookie)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("pair page: %s", resp.Status)
+	}
+	return nil
 }
 
 // toolResult mirrors the MCP tool-call response shape we care about.

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"html"
 	"io"
 	"os"
 	"os/exec"
@@ -105,22 +106,63 @@ func runOpen(args []string, stdout io.Writer) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	link, err := daemon.LoginLink(resolveAddr(*addr), key, target, time.Now())
+	link, err := daemon.OpenLink(resolveAddr(*addr), key, target, time.Now())
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		return 2
+		return 1
 	}
-	fmt.Fprintln(stdout, link)
 	if *printOnly {
+		fmt.Fprintln(stdout, link)
 		return 0
 	}
 	opener := "xdg-open"
 	if runtime.GOOS == "darwin" {
 		opener = "open"
 	}
-	if err := exec.Command(opener, link).Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "%s (open the link above within a minute): %v\n", opener, err)
+	if err := openInBrowser(opener, link, os.Getenv("XDG_RUNTIME_DIR"), redirectLifetime); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n`whatsapp-mcp open -print` prints the link instead\n", err)
 		return 1
 	}
 	return 0
+}
+
+// redirectLifetime is how long the browser has to read the redirect file.
+const redirectLifetime = 10 * time.Second
+
+// openInBrowser hands link to the browser through a file only this user can
+// read: an argument would show up in the process list. The file is removed
+// after lifetime, or by the next call.
+func openInBrowser(opener, link, runtimeDir string, lifetime time.Duration) error {
+	if err := checkRuntimeDir(runtimeDir); err != nil {
+		return err
+	}
+	path := filepath.Join(runtimeDir, "whatsapp-mcp-open.html")
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, werr := fmt.Fprintf(f, "<!doctype html>\n<meta charset=\"utf-8\">\n<meta http-equiv=\"refresh\" content=\"0;url=%s\">\n", html.EscapeString(link))
+	if err := errors.Join(werr, f.Close()); err != nil {
+		return errors.Join(err, os.Remove(path))
+	}
+	cmd := exec.Command(opener, path)
+	if err := cmd.Start(); err != nil {
+		return errors.Join(fmt.Errorf("%s: %w", opener, err), os.Remove(path))
+	}
+	// An opener that starts the browser itself returns only when that closes.
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	expired := time.After(lifetime)
+	select {
+	case err := <-done:
+		if err != nil {
+			return errors.Join(fmt.Errorf("%s: %w", opener, err), os.Remove(path))
+		}
+		<-expired
+	case <-expired:
+	}
+	return os.Remove(path)
 }

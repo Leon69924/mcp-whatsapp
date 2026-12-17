@@ -25,7 +25,7 @@ func TestIntegration_PairPageAccessibleOverHTTP(t *testing.T) {
 	if addr == "" {
 		t.Fatal("BoundAddr returned empty string after listenerOK fired")
 	}
-	assertHTTP(t, "http://"+addr+"/pair", signIn(t, "http://"+addr), http.StatusOK, "Pair WhatsApp")
+	assertHTTP(t, "http://"+addr+"/pair", strings.TrimPrefix(pages(t, s), "http://"), signIn(t, s), http.StatusOK, "Pair WhatsApp")
 }
 
 func TestIntegration_MCPEndpointReturns503WhenUnmounted(t *testing.T) {
@@ -55,12 +55,13 @@ func TestIntegration_MCPEndpointReturns503WhenUnmounted(t *testing.T) {
 	}
 }
 
-func assertHTTP(t *testing.T, url string, session *http.Cookie, wantStatus int, wantBodySubstring string) {
+func assertHTTP(t *testing.T, url, host string, session *http.Cookie, wantStatus int, wantBodySubstring string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	var lastErr error
 	for time.Now().Before(deadline) {
 		req, _ := http.NewRequest(http.MethodGet, url, nil)
+		req.Host = host
 		req.AddCookie(session)
 		resp, err := http.DefaultClient.Do(req)
 		if err == nil {

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -180,8 +181,38 @@ func TestRunOwnerKey_CreatesOnce(t *testing.T) {
 	}
 }
 
+// idleDriver is a paired WhatsApp client that does nothing.
+type idleDriver struct{}
+
+func (idleDriver) IsLoggedIn() bool { return true }
+func (idleDriver) StartPairing(context.Context, func(string), func()) error {
+	return nil
+}
+func (idleDriver) Connect(context.Context, func()) error { return nil }
+func (idleDriver) Logout(context.Context) error          { return nil }
+func (idleDriver) Disconnect()                           {}
+
+// startDaemon runs a daemon with the given owner key and returns its address.
+func startDaemon(t *testing.T, key string) string {
+	t.Helper()
+	d, err := daemon.New(daemon.Config{Addr: "127.0.0.1:0", Driver: idleDriver{}, OwnerKey: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = d.Run(ctx) }()
+	for deadline := time.Now().Add(2 * time.Second); d.BoundAddr() == ""; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("daemon did not start")
+		}
+	}
+	return d.BoundAddr()
+}
+
 func TestRunOpen_PrintsLinkToAnOwnerPageOnly(t *testing.T) {
-	t.Setenv("WHATSAPP_MCP_ADDR", "")
+	addr := startDaemon(t, "fake-owner-key")
+	t.Setenv("WHATSAPP_MCP_ADDR", addr)
 	t.Setenv("WHATSAPP_MCP_OWNER_KEY_FILE", keyFile(t, "fake-owner-key"))
 	for args, target := range map[string]string{"": "/approvals", "/access": "/access", "/pair": "/pair"} {
 		var out strings.Builder
@@ -189,7 +220,7 @@ func TestRunOpen_PrintsLinkToAnOwnerPageOnly(t *testing.T) {
 			t.Fatalf("open %q: exit code = %d", args, code)
 		}
 		link, err := url.Parse(strings.TrimSpace(out.String()))
-		if err != nil || link.Host != "127.0.0.1:8765" || link.Path != "/login" || link.Query().Get("to") != target {
+		if err != nil || !strings.HasSuffix(link.Hostname(), ".localhost") || link.Path != "/login" || link.Query().Get("to") != target {
 			t.Fatalf("open %q: link %q, %v", args, out.String(), err)
 		}
 		if strings.Contains(out.String(), "fake-owner-key") {
@@ -198,8 +229,64 @@ func TestRunOpen_PrintsLinkToAnOwnerPageOnly(t *testing.T) {
 	}
 	for _, target := range []string{"/mcp", "//evil.example", "http://evil.example/", "/pair/reset"} {
 		var out strings.Builder
-		if code := runOpen([]string{"-print", target}, &out); code != 2 || out.Len() != 0 {
+		if code := runOpen([]string{"-print", target}, &out); code == 0 || out.Len() != 0 {
 			t.Errorf("open %q: exit code = %d, output %q; want a refusal", target, code, out.String())
+		}
+	}
+	// A service with another key does not get a link.
+	t.Setenv("WHATSAPP_MCP_OWNER_KEY_FILE", keyFile(t, "another-fake-key"))
+	var out strings.Builder
+	if code := runOpen([]string{"-print"}, &out); code != 1 || out.Len() != 0 {
+		t.Fatalf("other key: exit code = %d, output %q", code, out.String())
+	}
+}
+
+// The link reaches the opener in a private file, never as an argument.
+func TestOpenInBrowser_PassesAPrivateFileNotTheLink(t *testing.T) {
+	dir, seen := t.TempDir(), t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	opener := filepath.Join(t.TempDir(), "opener")
+	script := "#!/bin/sh\nprintf '%s' \"$*\" > " + seen + "/args\nls -l \"$1\" > " + seen + "/mode\ncp \"$1\" " + seen + "/file\n"
+	if err := os.WriteFile(opener, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := "http://abc.localhost:1/login?nonce=n&sig=s"
+	if err := openInBrowser(opener, link, dir, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		raw, err := os.ReadFile(filepath.Join(seen, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	path := filepath.Join(dir, "whatsapp-mcp-open.html")
+	if read("args") != path {
+		t.Fatalf("arguments %q", read("args"))
+	}
+	if !strings.HasPrefix(read("mode"), "-rw-------") {
+		t.Fatalf("mode %q", read("mode"))
+	}
+	if !strings.Contains(read("file"), "url=http://abc.localhost:1/login?nonce=n&amp;sig=s") {
+		t.Fatalf("file %q", read("file"))
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("the file stayed", err)
+	}
+}
+
+func TestOpenInBrowser_RefusesWithoutAPrivateRuntimeDir(t *testing.T) {
+	loose := t.TempDir()
+	if err := os.Chmod(loose, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, dir := range map[string]string{"unset": "", "missing": filepath.Join(loose, "none"), "open to others": loose} {
+		err := openInBrowser("/bin/false", "http://x", dir, time.Second)
+		if err == nil || !strings.Contains(err.Error(), "XDG_RUNTIME_DIR") {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }

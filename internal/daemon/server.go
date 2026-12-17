@@ -127,21 +127,32 @@ func (s *Server) Run(ctx context.Context) error {
 	if s.operator != nil {
 		s.operator.mount(pages)
 	}
-	mux.HandleFunc("GET "+loginPath, s.owner.login)
-	mux.Handle("/", s.owner.require(pages))
+	owner := http.NewServeMux()
+	owner.HandleFunc("GET "+loginPath, s.owner.login)
+	owner.Handle("/", s.owner.require(pages))
+
+	mcpMux := http.NewServeMux()
 	if s.cfg.MCPMount != nil {
-		s.cfg.MCPMount(mux)
+		s.cfg.MCPMount(mcpMux)
 	} else {
 		// No MCP attached (tests). Provide a 503 so the shape is observable.
-		mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		mcpMux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "mcp not mounted", http.StatusServiceUnavailable)
 		})
 	}
 
-	rootHandler := authMiddleware(mux, s.cfg.AuthToken, s.cfg.Remote)
-	if !s.cfg.Remote {
-		rootHandler = loopbackHostMiddleware(rootHandler, s.BoundAddr)
+	// local refuses foreign Host names on a loopback bind.
+	local := func(next http.Handler) http.Handler {
+		if s.cfg.Remote {
+			return next
+		}
+		return loopbackHostMiddleware(next, s.BoundAddr)
 	}
+	mux.Handle("/mcp", local(mcpMux))
+	mux.Handle("GET "+openPath, local(http.HandlerFunc(s.owner.open)))
+	mux.Handle("/", s.owner.onPageHost(s.BoundAddr, owner))
+
+	rootHandler := authMiddleware(mux, s.cfg.AuthToken, s.cfg.Remote)
 
 	ln, err := net.Listen("tcp", s.cfg.Addr)
 	if err != nil {
@@ -236,13 +247,16 @@ func loopbackHostMiddleware(next http.Handler, boundAddr func() string) http.Han
 			http.Error(w, "host: port does not match the daemon", http.StatusMisdirectedRequest)
 			return
 		}
-		switch host {
-		case "127.0.0.1", "localhost", "::1":
-			next.ServeHTTP(w, r)
-		default:
+		if !isLoopbackName(host) {
 			http.Error(w, "host: must be 127.0.0.1, localhost or [::1]", http.StatusMisdirectedRequest)
+			return
 		}
+		next.ServeHTTP(w, r)
 	})
+}
+
+func isLoopbackName(host string) bool {
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
 // authMiddleware requires `Authorization: Bearer <token>`, compared in constant

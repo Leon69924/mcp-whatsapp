@@ -161,7 +161,7 @@ func (s *Server) queueAction(ctx context.Context, call gatedCall) (*mcp.CallTool
 		ActionID:     action.ID,
 		Summary:      action.Summary,
 		ApproveURL:   s.approvals.BaseURL + approvalPath + "#" + action.ID,
-		HowToApprove: "Run `whatsapp-mcp open` on the machine of the service, then decide on the page it opens.",
+		HowToApprove: "Run `whatsapp-mcp open` on the machine of the service and decide on the page it opens; approve_url by itself does not sign in.",
 	})
 }
 
