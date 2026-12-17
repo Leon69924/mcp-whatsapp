@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -206,7 +207,7 @@ func TestSignInLink(t *testing.T) {
 	// A valid signature does not make a foreign target acceptable.
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	foreign := url.Values{"nonce": {"n"}, "ts": {ts}, "to": {"//evil.example"},
-		"sig": {sign(testOwnerKey, "login", "n", ts, label, "//evil.example")}}
+		"sig": {sign(testOwnerKey, "login", s.owner.port, "n", ts, label, "//evil.example")}}
 	// The link of an earlier start, sent to this start's host.
 	earlierLabel := strings.Replace(newLink(t, s, "earlier", testOwnerKey, "/access", time.Now()), "earlier.localhost", label+".localhost", 1)
 
@@ -249,7 +250,7 @@ func TestOpenRequestIsAuthenticated(t *testing.T) {
 	s, base, _, _ := startOwnerServer(t)
 	request := func(key string, when time.Time) string {
 		ts := strconv.FormatInt(when.Unix(), 10)
-		return base + openPath + "?" + url.Values{"nonce": {"n" + ts + key}, "ts": {ts}, "sig": {sign(key, "open request", "n"+ts+key, ts)}}.Encode()
+		return base + openPath + "?" + url.Values{"nonce": {"n" + ts + key}, "ts": {ts}, "sig": {sign(key, "open request", s.owner.port, "n"+ts+key, ts)}}.Encode()
 	}
 	good := request(testOwnerKey, time.Now())
 	if status, body := call(t, s, "GET", good, nil); status != http.StatusOK || !strings.Contains(body, s.owner.label) {
@@ -269,22 +270,31 @@ func TestOpenRequestIsAuthenticated(t *testing.T) {
 
 // A process that took over the port while the service is down gets no link.
 func TestOpenLinkRefusesAnAnswerThatDoesNotVerify(t *testing.T) {
+	var port string
 	for name, answer := range map[string]func(nonce string) openAnswer{
 		"no signature": func(string) openAnswer { return openAnswer{Label: "evil"} },
 		"other key": func(n string) openAnswer {
-			return openAnswer{Label: "evil", MAC: sign("guess", "open answer", n, "evil")}
+			return openAnswer{Label: "evil", MAC: sign("guess", "open answer", port, n, "evil")}
 		},
 		"other nonce": func(string) openAnswer {
-			return openAnswer{Label: "evil", MAC: sign(testOwnerKey, "open answer", "old", "evil")}
+			return openAnswer{Label: "evil", MAC: sign(testOwnerKey, "open answer", port, "old", "evil")}
 		},
-		"request echoed": func(n string) openAnswer {
-			return openAnswer{Label: "evil", MAC: sign(testOwnerKey, "open request", n, "evil")}
+		"other port": func(n string) openAnswer {
+			return openAnswer{Label: "evil", MAC: sign(testOwnerKey, "open answer", "1", n, "evil")}
+		},
+		"request domain": func(n string) openAnswer {
+			return openAnswer{Label: "evil", MAC: sign(testOwnerKey, "open request", port, n, "evil")}
 		},
 	} {
 		squatter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(answer(r.URL.Query().Get("nonce")))
 		}))
-		link, err := OpenLink(strings.TrimPrefix(squatter.URL, "http://"), testOwnerKey, "/approvals", time.Now())
+		addr := strings.TrimPrefix(squatter.URL, "http://")
+		var err error
+		if _, port, err = net.SplitHostPort(addr); err != nil {
+			t.Fatal(err)
+		}
+		link, err := OpenLink(addr, testOwnerKey, "/approvals", time.Now())
 		squatter.Close()
 		if err == nil || link != "" || !strings.Contains(err.Error(), "does not verify") {
 			t.Errorf("%s: link %q, %v", name, link, err)
@@ -307,5 +317,59 @@ func TestLoadSecretRefusesADirectory(t *testing.T) {
 	}
 	if _, err := LoadSecret(dir); err == nil {
 		t.Fatal("want an error")
+	}
+}
+
+// A process on another port that passes the exchange on to the service gets no
+// link.
+func TestOpenLinkRefusesARelay(t *testing.T) {
+	_, base, _, _ := startOwnerServer(t)
+	service, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(service) }})
+	defer relay.Close()
+	link, err := OpenLink(strings.TrimPrefix(relay.URL, "http://"), testOwnerKey, "/approvals", time.Now())
+	if err == nil || link != "" {
+		t.Fatalf("link %q, %v", link, err)
+	}
+}
+
+// ipv6Loopback listens on a free port of ::1.
+func ipv6Loopback(t *testing.T) net.Listener {
+	t.Helper()
+	ln, err := net.Listen("tcp", "[::1]:0")
+	if err != nil {
+		t.Skip("no IPv6 loopback:", err)
+	}
+	return ln
+}
+
+func TestServiceHoldsBothLoopbackAddresses(t *testing.T) {
+	ipv6Loopback(t).Close()
+	s, _, _, _ := startOwnerServer(t)
+	_, port, err := net.SplitHostPort(s.BoundAddr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		if ln, err := net.Listen("tcp", net.JoinHostPort(host, port)); err == nil {
+			ln.Close()
+			t.Errorf("%s:%s is free for another program", host, port)
+		}
+	}
+}
+
+func TestServiceRefusesAPortTakenOnTheOtherLoopback(t *testing.T) {
+	squatter := ipv6Loopback(t)
+	defer squatter.Close()
+	_, port, err := net.SplitHostPort(squatter.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	listeners, err := listenLoopback("127.0.0.1:" + port)
+	if err == nil {
+		t.Fatalf("%d listeners; want an error", len(listeners))
 	}
 }

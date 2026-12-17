@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -31,7 +32,8 @@ import (
 // host of their own, <label>.localhost, with a new random label at each start.
 // `open` asks the running service for the label; request and answer are signed
 // with the owner key, so neither a stranger learns the label nor does a process
-// that took over the port get a sign-in link.
+// that took over the port get a sign-in link. All signatures name the port, so
+// an exchange relayed from another port does not verify.
 
 const (
 	linkTTL = time.Minute
@@ -71,16 +73,20 @@ func loginLink(addr, label, key, target string, now time.Time) (string, error) {
 	}
 	nonce := rand.Text()
 	issued := strconv.FormatInt(now.Unix(), 10)
-	query := url.Values{"nonce": {nonce}, "ts": {issued}, "to": {target}, "sig": {sign(key, "login", nonce, issued, label, target)}}
+	query := url.Values{"nonce": {nonce}, "ts": {issued}, "to": {target}, "sig": {sign(key, "login", port, nonce, issued, label, target)}}
 	return (&url.URL{Scheme: "http", Host: pageHost(label, port), Path: loginPath, RawQuery: query.Encode()}).String(), nil
 }
 
 // askLabel fetches the label of the running service and verifies that the
 // answer comes from a holder of the owner key.
 func askLabel(addr, key string, now time.Time) (string, error) {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("service address: %w", err)
+	}
 	nonce := rand.Text()
 	issued := strconv.FormatInt(now.Unix(), 10)
-	query := url.Values{"nonce": {nonce}, "ts": {issued}, "sig": {sign(key, "open request", nonce, issued)}}
+	query := url.Values{"nonce": {nonce}, "ts": {issued}, "sig": {sign(key, "open request", port, nonce, issued)}}
 	client := &http.Client{
 		Timeout:       5 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -97,7 +103,7 @@ func askLabel(addr, key string, now time.Time) (string, error) {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&answer); err != nil {
 		return "", fmt.Errorf("unreadable answer from %s: %w", addr, err)
 	}
-	if !hmac.Equal([]byte(answer.MAC), []byte(sign(key, "open answer", nonce, answer.Label))) {
+	if !hmac.Equal([]byte(answer.MAC), []byte(sign(key, "open answer", port, nonce, answer.Label))) {
 		return "", fmt.Errorf("the answer from %s does not verify: another program may be listening on that port", addr)
 	}
 	return answer.Label, nil
@@ -120,8 +126,10 @@ func pageHost(label, port string) string { return label + ".localhost:" + port }
 // ownerGate holds the host label, used nonces and live sessions. All are in
 // memory only, so a restart signs everybody out and voids earlier links.
 type ownerGate struct {
-	key     string
-	label   string
+	key   string
+	label string
+	// port is the bound port, set before the first request is served.
+	port    string
 	started time.Time
 	now     func() time.Time
 
@@ -168,19 +176,19 @@ func (g *ownerGate) open(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	query := r.URL.Query()
 	nonce, issued := query.Get("nonce"), query.Get("ts")
-	if !hmac.Equal([]byte(query.Get("sig")), []byte(sign(g.key, "open request", nonce, issued))) || !g.consume(nonce, issued) {
+	if !hmac.Equal([]byte(query.Get("sig")), []byte(sign(g.key, "open request", g.port, nonce, issued))) || !g.consume(nonce, issued) {
 		http.Error(w, loginNeeded, http.StatusUnauthorized)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(openAnswer{Label: g.label, MAC: sign(g.key, "open answer", nonce, g.label)})
+	_ = json.NewEncoder(w).Encode(openAnswer{Label: g.label, MAC: sign(g.key, "open answer", g.port, nonce, g.label)})
 }
 
 // redeem consumes a sign-in link and returns a new session and the page the
 // link leads to.
 func (g *ownerGate) redeem(query url.Values) (session, target string, err error) {
 	nonce, issued, target := query.Get("nonce"), query.Get("ts"), query.Get("to")
-	if !loginTargets[target] || !hmac.Equal([]byte(query.Get("sig")), []byte(sign(g.key, "login", nonce, issued, g.label, target))) || !g.consume(nonce, issued) {
+	if !loginTargets[target] || !hmac.Equal([]byte(query.Get("sig")), []byte(sign(g.key, "login", g.port, nonce, issued, g.label, target))) || !g.consume(nonce, issued) {
 		return "", "", errLoginLink
 	}
 	g.mu.Lock()
@@ -300,4 +308,37 @@ func CreateSecret(path string) error {
 	}
 	_, werr := f.WriteString(hex.EncodeToString(raw) + "\n")
 	return errors.Join(werr, f.Close())
+}
+
+// listenLoopback listens on addr and on the same port of 127.0.0.1 and ::1: a
+// browser may resolve <label>.localhost to either, and whoever held the other
+// one would receive the sign-in link and the session cookie. The first
+// listener is the one of addr. Only a machine without IPv6 goes without ::1.
+func listenLoopback(addr string) ([]net.Listener, error) {
+	first, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listen: %w", err)
+	}
+	listeners := []net.Listener{first}
+	bound, ok := first.Addr().(*net.TCPAddr)
+	if !ok {
+		return nil, errors.Join(fmt.Errorf("listen: %s is not a TCP address", first.Addr()), first.Close())
+	}
+	for _, host := range []string{"127.0.0.1", "::1"} {
+		if bound.IP.Equal(net.ParseIP(host)) {
+			continue
+		}
+		ln, err := net.Listen("tcp", net.JoinHostPort(host, strconv.Itoa(bound.Port)))
+		if host == "::1" && (errors.Is(err, syscall.EADDRNOTAVAIL) || errors.Is(err, syscall.EAFNOSUPPORT)) {
+			continue
+		}
+		if err != nil {
+			for _, open := range listeners {
+				err = errors.Join(err, open.Close())
+			}
+			return nil, fmt.Errorf("listen: the port must be free on 127.0.0.1 and ::1: %w", err)
+		}
+		listeners = append(listeners, ln)
+	}
+	return listeners, nil
 }

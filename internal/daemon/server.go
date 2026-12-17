@@ -154,10 +154,25 @@ func (s *Server) Run(ctx context.Context) error {
 
 	rootHandler := authMiddleware(mux, s.cfg.AuthToken, s.cfg.Remote)
 
-	ln, err := net.Listen("tcp", s.cfg.Addr)
+	var listeners []net.Listener
+	if s.cfg.Remote {
+		ln, err := net.Listen("tcp", s.cfg.Addr)
+		if err != nil {
+			return fmt.Errorf("listen: %w", err)
+		}
+		listeners = []net.Listener{ln}
+	} else {
+		var err error
+		if listeners, err = listenLoopback(s.cfg.Addr); err != nil {
+			return err
+		}
+	}
+	boundAddr := listeners[0].Addr().String()
+	_, port, err := net.SplitHostPort(boundAddr)
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
+	s.owner.port = port
 
 	s.mu.Lock()
 	s.httpServer = &http.Server{
@@ -165,12 +180,14 @@ func (s *Server) Run(ctx context.Context) error {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	s.boundAddr = ln.Addr().String()
+	s.boundAddr = boundAddr
 	httpSrv := s.httpServer
 	s.mu.Unlock()
 
-	listenErrCh := make(chan error, 1)
-	go func() { listenErrCh <- httpSrv.Serve(ln) }()
+	listenErrCh := make(chan error, len(listeners))
+	for _, ln := range listeners {
+		go func() { listenErrCh <- httpSrv.Serve(ln) }()
+	}
 
 	close(s.listenerOK)
 
