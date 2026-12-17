@@ -36,18 +36,12 @@ const actionExecTimeout = 5 * time.Minute
 // summaryPreviewRunes caps the text preview in an action summary.
 const summaryPreviewRunes = 100
 
-// approvalPath is the operator page that lists queued actions.
-const approvalPath = "/approvals"
-
 // ApprovalConfig configures the operator-approval queue.
 type ApprovalConfig struct {
 	// TTL is how long a queued action stays approvable.
 	TTL time.Duration
 	// Notify raises a desktop notification (notify-send) per queued action.
 	Notify bool
-	// BaseURL is the daemon's origin (e.g. http://127.0.0.1:8765), used to
-	// build the approve_url handed to the model.
-	BaseURL string
 	// ClientConfirm lets an MCP client with elicitation confirm a gated call
 	// in its own form instead of the queue. The answer reaches the daemon
 	// over the same MCP channel as the call, so it is only as trustworthy as
@@ -71,7 +65,7 @@ func withStore(st *store.Store) Option {
 }
 
 // queuedNote is appended to the description of every approval-gated tool.
-const queuedNote = " Requires the user's approval. If the operator enabled confirmation in the client and the MCP client supports elicitation, the user is asked to confirm this exact call in the client: an accepted call runs at once and returns the action's state as get_action_status reports it (`status` `executed` or `failed`, `result` holding the output described above); a declined one returns an error and does nothing — do not repeat it unless the user asks. Otherwise the call goes to the operator queue: it returns `{status: \"pending_approval\", action_id, summary, approve_url, how_to_approve}` without doing anything, the operator signs in with `whatsapp-mcp open` and approves or rejects it at /approvals, and the result is then available from get_action_status."
+const queuedNote = " Requires the user's approval. If the operator enabled confirmation in the client and the MCP client supports elicitation, the user is asked to confirm this exact call in the client: an accepted call runs at once and returns the action's state as get_action_status reports it (`status` `executed` or `failed`, `result` holding the output described above); a declined one returns an error and does nothing — do not repeat it unless the user asks. Otherwise the call goes to the operator queue: it returns `{status: \"pending_approval\", action_id, summary, how_to_approve}` without doing anything, the operator signs in with `whatsapp-mcp open` and approves or rejects it on the approvals page that opens, and the result is then available from get_action_status."
 
 // queuedDesc adds the approval note to a gated tool's description.
 func queuedDesc(description string) string { return description + queuedNote }
@@ -138,11 +132,11 @@ type gatedCall struct {
 
 // pendingApproval is what the model gets back for a queued action.
 type pendingApproval struct {
-	Status     string `json:"status"`
-	ActionID   string `json:"action_id"`
-	Summary    string `json:"summary"`
-	ApproveURL string `json:"approve_url"`
-	// HowToApprove tells the user how to get past the page's sign-in.
+	Status   string `json:"status"`
+	ActionID string `json:"action_id"`
+	Summary  string `json:"summary"`
+	// HowToApprove tells the user how to open the approval page, which has no
+	// fixed URL.
 	HowToApprove string `json:"how_to_approve"`
 }
 
@@ -160,8 +154,7 @@ func (s *Server) queueAction(ctx context.Context, call gatedCall) (*mcp.CallTool
 		Status:       "pending_approval",
 		ActionID:     action.ID,
 		Summary:      action.Summary,
-		ApproveURL:   s.approvals.BaseURL + approvalPath + "#" + action.ID,
-		HowToApprove: "Run `whatsapp-mcp open` on the machine of the service and decide on the page it opens; approve_url by itself does not sign in.",
+		HowToApprove: "Run `whatsapp-mcp open` on the machine of the service and decide on the page it opens.",
 	})
 }
 

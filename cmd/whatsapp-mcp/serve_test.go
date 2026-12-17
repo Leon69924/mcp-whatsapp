@@ -37,15 +37,15 @@ func envOf(vars map[string]string) func(string) string {
 }
 
 func TestResolveApprovalConfig(t *testing.T) {
-	cfg, err := resolveApprovalConfig("http://127.0.0.1:8765", envOf(nil))
+	cfg, err := resolveApprovalConfig(envOf(nil))
 	if err != nil {
 		t.Fatalf("defaults: %v", err)
 	}
-	if cfg.TTL != 24*time.Hour || cfg.Notify || cfg.BaseURL != "http://127.0.0.1:8765" {
+	if cfg.TTL != 24*time.Hour || cfg.Notify {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 
-	cfg, err = resolveApprovalConfig("http://x", envOf(map[string]string{
+	cfg, err = resolveApprovalConfig(envOf(map[string]string{
 		"WHATSAPP_MCP_APPROVAL_TTL": "90m",
 		"WHATSAPP_MCP_NOTIFY":       "1",
 	}))
@@ -53,14 +53,14 @@ func TestResolveApprovalConfig(t *testing.T) {
 		t.Fatalf("configured = %+v, %v", cfg, err)
 	}
 
-	if cfg, _ = resolveApprovalConfig("http://x", envOf(map[string]string{"WHATSAPP_MCP_NOTIFY": "true"})); cfg.Notify {
+	if cfg, _ = resolveApprovalConfig(envOf(map[string]string{"WHATSAPP_MCP_NOTIFY": "true"})); cfg.Notify {
 		t.Fatal("only WHATSAPP_MCP_NOTIFY=1 enables notifications")
 	}
 }
 
 func TestResolveApprovalConfig_RejectsBadTTL(t *testing.T) {
 	for _, raw := range []string{"tomorrow", "24", "0s", "-1h"} {
-		_, err := resolveApprovalConfig("http://x", envOf(map[string]string{"WHATSAPP_MCP_APPROVAL_TTL": raw}))
+		_, err := resolveApprovalConfig(envOf(map[string]string{"WHATSAPP_MCP_APPROVAL_TTL": raw}))
 		if err == nil || !strings.Contains(err.Error(), "WHATSAPP_MCP_APPROVAL_TTL") {
 			t.Fatalf("TTL %q: error = %v; want one naming the variable", raw, err)
 		}
@@ -69,12 +69,12 @@ func TestResolveApprovalConfig_RejectsBadTTL(t *testing.T) {
 
 func TestResolveApprovalConfig_ClientConfirmIsOptIn(t *testing.T) {
 	for raw, want := range map[string]bool{"": false, "0": false, "1": true} {
-		cfg, err := resolveApprovalConfig("http://x", envOf(map[string]string{"WHATSAPP_MCP_CLIENT_CONFIRM": raw}))
+		cfg, err := resolveApprovalConfig(envOf(map[string]string{"WHATSAPP_MCP_CLIENT_CONFIRM": raw}))
 		if err != nil || cfg.ClientConfirm != want {
 			t.Fatalf("WHATSAPP_MCP_CLIENT_CONFIRM=%q: ClientConfirm = %v, %v; want %v", raw, cfg.ClientConfirm, err, want)
 		}
 	}
-	if _, err := resolveApprovalConfig("http://x", envOf(map[string]string{"WHATSAPP_MCP_CLIENT_CONFIRM": "true"})); err == nil {
+	if _, err := resolveApprovalConfig(envOf(map[string]string{"WHATSAPP_MCP_CLIENT_CONFIRM": "true"})); err == nil {
 		t.Fatal("WHATSAPP_MCP_CLIENT_CONFIRM=true: want an error, not a silent off")
 	}
 }
